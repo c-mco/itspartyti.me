@@ -23,6 +23,7 @@ var (
 
 func main() {
 	port := getenv("PORT", "8080")
+	bindAddr := getenv("BIND_ADDR", "") // e.g. 127.0.0.1 when behind a reverse proxy
 	dbPath := getenv("DB_PATH", "./data/itspartyti.me.db")
 	origin := getenv("ORIGIN", "http://localhost:"+port)
 	env := getenv("ENV", "development")
@@ -86,7 +87,7 @@ func main() {
 
 	handler := h.CORS(h.SecurityHeaders(mux))
 
-	addr := ":" + port
+	addr := bindAddr + ":" + port
 	log.Printf("starting server on %s (env=%s, version=%s)", addr, env, version)
 	if err := http.ListenAndServe(addr, handler); err != nil {
 		log.Fatalf("listen: %v", err)
