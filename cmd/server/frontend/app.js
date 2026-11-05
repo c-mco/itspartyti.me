@@ -80,7 +80,7 @@ function el(tag, attrs = {}, text) {
    ═══════════════════════════════════════════════════════════════ */
 
 class APIError extends Error {
-  constructor(status, msg) { super(msg); this.status = status; }
+  constructor(status, msg, data) { super(msg); this.status = status; this.data = data || {}; }
 }
 
 const api = {
@@ -91,9 +91,16 @@ const api = {
       headers: { 'Content-Type': 'application/json' },
     };
     if (body != null) init.body = JSON.stringify(body);
-    const res  = await fetch(path, init);
+    let res;
+    try {
+      res = await fetch(path, init);
+    } catch (err) {
+      if (S.auth.proxy) location.reload();  // site login expired: redirect blocked cross-origin
+      throw err;
+    }
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new APIError(res.status, data.error || 'Request failed');
+    if (res.status === 401 && S.auth.proxy && S.user) location.reload();
+    if (!res.ok) throw new APIError(res.status, data.error || 'Request failed', data);
     return data;
   },
   get:  p     => api.req('GET',    p),
@@ -109,6 +116,7 @@ const api = {
    ═══════════════════════════════════════════════════════════════ */
 
 const S = {
+  auth:           { proxy: false, logoutURL: '' },  // proxy = signed in by the site login (Authelia)
   user:           null,           // { email, display_name }
   logs:           [],             // array of log objects from API
   stats:          null,           // stats object from API
@@ -144,12 +152,31 @@ function showMain() {
   loadAllData();
 }
 
+/** Proxy mode: no local login, password or delete; email is fixed by the site login. */
+function applyAuthMode() {
+  const proxy = S.auth.proxy;
+  $id('acc-section-password').hidden = proxy;
+  $id('acc-section-danger').hidden   = proxy;
+  $id('acc-email').readOnly          = proxy;
+}
+
 async function checkAuth() {
   try {
     const d = await api.get('/api/me');
+    S.auth = { proxy: d.auth === 'proxy', logoutURL: d.logout_url || '' };
     S.user = { email: d.email, display_name: d.display_name || '' };
+    applyAuthMode();
     showMain();
-  } catch {
+  } catch (err) {
+    if (err.data && err.data.auth === 'proxy') {
+      // Signed in to the site, but there's no drink-tracker account for this person.
+      $id('auth-screen').querySelector('.auth-tabs').hidden = true;
+      $id('panel-login').hidden = true;
+      $id('panel-register').hidden = true;
+      const msg = $id('auth-proxy-msg');
+      msg.textContent = "There's no drink tracker account for this login yet. Ask Cam to add you.";
+      msg.hidden = false;
+    }
     showAuth();
   }
 }
@@ -215,6 +242,10 @@ function initAuthForms() {
 
 function initLogout() {
   $id('btn-logout').addEventListener('click', async () => {
+    if (S.auth.proxy) {
+      location.href = S.auth.logoutURL || '/';
+      return;
+    }
     try { await api.post('/api/logout'); } catch { /* ignore */ }
     S.user = null; S.logs = []; S.stats = null; S.map.clear();
     $id('account-screen').hidden = true;

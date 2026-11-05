@@ -33,6 +33,25 @@ type Handler struct {
 	Origin  string
 	IsProd  bool
 	limiter *rateLimiter
+
+	// ProxyAuthHeader, when set (e.g. "Remote-Email"), makes a trusted reverse proxy
+	// (nginx + Authelia) the only way in: the user is whoever that header names, and the
+	// app's own register/login/password/delete-account endpoints are switched off.
+	// Only safe when the server is reachable solely through that proxy (BIND_ADDR=127.0.0.1).
+	ProxyAuthHeader string
+	// ProxyLogoutURL is where the frontend's logout button goes in proxy mode.
+	ProxyLogoutURL string
+}
+
+func (h *Handler) proxyAuth() bool { return h.ProxyAuthHeader != "" }
+
+// rejectInProxyMode answers endpoints that the auth proxy replaces. Returns true if it did.
+func (h *Handler) rejectInProxyMode(w http.ResponseWriter) bool {
+	if !h.proxyAuth() {
+		return false
+	}
+	writeError(w, http.StatusNotFound, "accounts are managed by the site login")
+	return true
 }
 
 func New(database *db.DB, origin string, isProd bool) *Handler {
@@ -126,6 +145,17 @@ func isValidEmail(s string) bool {
 }
 
 func (h *Handler) sessionFromRequest(r *http.Request) (*models.Session, error) {
+	if h.proxyAuth() {
+		email := strings.ToLower(strings.TrimSpace(r.Header.Get(h.ProxyAuthHeader)))
+		if email == "" {
+			return nil, nil
+		}
+		u, err := h.DB.GetUserByEmail(email)
+		if err != nil || u == nil {
+			return nil, err
+		}
+		return &models.Session{UserID: u.ID}, nil
+	}
 	cookie, err := r.Cookie(sessionCookieName)
 	if err != nil {
 		return nil, nil
@@ -201,6 +231,9 @@ func (h *Handler) CORS(next http.Handler) http.Handler {
 // --- Register ---
 
 func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
+	if h.rejectInProxyMode(w) {
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -287,6 +320,9 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 // --- Login ---
 
 func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
+	if h.rejectInProxyMode(w) {
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -537,6 +573,9 @@ func (h *Handler) Account(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) DeleteAccount(w http.ResponseWriter, r *http.Request) {
+	if h.rejectInProxyMode(w) {
+		return
+	}
 	if r.Method != http.MethodDelete {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -586,6 +625,18 @@ func (h *Handler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	email := strings.TrimSpace(req.Email)
+	if h.proxyAuth() {
+		u, err := h.DB.GetUserByID(session.UserID)
+		if err != nil || u == nil {
+			writeError(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+		if !strings.EqualFold(email, u.Email) {
+			writeError(w, http.StatusBadRequest, "email is managed by the site login")
+			return
+		}
+		email = u.Email
+	}
 	if email == "" {
 		writeError(w, http.StatusBadRequest, "email is required")
 		return
@@ -623,6 +674,9 @@ func (h *Handler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 // --- Change password ---
 
 func (h *Handler) ChangePassword(w http.ResponseWriter, r *http.Request) {
+	if h.rejectInProxyMode(w) {
+		return
+	}
 	if r.Method != http.MethodPut {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -716,19 +770,26 @@ func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	auth := "local"
+	if h.proxyAuth() {
+		auth = "proxy"
+	}
+
 	session, err := h.requireAuth(r)
 	if err != nil || session == nil {
-		writeError(w, http.StatusUnauthorized, "unauthorized")
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized", "auth": auth})
 		return
 	}
 
 	user, err := h.DB.GetUserByID(session.UserID)
 	if err != nil || user == nil {
-		writeError(w, http.StatusUnauthorized, "unauthorized")
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized", "auth": auth})
 		return
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{
+		"auth":         auth,
+		"logout_url":   h.ProxyLogoutURL,
 		"email":        user.Email,
 		"display_name": user.DisplayName,
 		// Legacy field for any clients still checking 'username'

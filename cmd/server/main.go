@@ -41,6 +41,14 @@ func main() {
 	defer database.Close()
 
 	h := handlers.New(database, origin, isProd)
+	h.ProxyAuthHeader = getenv("AUTH_PROXY_HEADER", "") // e.g. Remote-Email from nginx + Authelia
+	h.ProxyLogoutURL = getenv("AUTH_LOGOUT_URL", "")
+	if h.ProxyAuthHeader != "" {
+		if bindAddr != "127.0.0.1" {
+			log.Fatalf("AUTH_PROXY_HEADER needs BIND_ADDR=127.0.0.1, or anyone could send the header")
+		}
+		log.Printf("auth: trusting %s from the reverse proxy; local accounts off", h.ProxyAuthHeader)
+	}
 
 	// Periodic session cleanup
 	go func() {
