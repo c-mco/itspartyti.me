@@ -28,7 +28,7 @@ itspartyti.me. Personal drink tracker. One user (probably). Self-hosted on a Mac
 Key things that can go wrong:
 - The heatmap calendar, which has to handle months, years, leap years, timezone offsets, missing data, and the psychological experience of seeing a bad month in red
 - The log entry flow — the primary user action — which has to be fast, obvious, and forgiving
-- Authentication, which is bcrypt + server-side sessions, and needs to not leak, not lock out, and not lose people
+- Authentication, which is Authelia at nginx passing `Remote-Email` to the app, and needs to not leak, not lock out, and not lose people
 - Stats calculations, which involve streaks, averages, and sober-day percentages — all of which are wrong until proven otherwise
 - The health endpoint, which the deploy pipeline trusts, and which could lie
 
@@ -60,15 +60,10 @@ Every bug fixed is a bug that could come back. You remember. You check.
 ## Your test areas (non-exhaustive, because it's never exhaustive)
 
 **Authentication**
-- Login with wrong password
-- Login with correct password after wrong password
-- Login with empty username
-- Login with empty password
-- Login with username that doesn't exist
-- Session expiry behavior (30 days)
-- What happens to an expired session mid-navigation
-- Rate limiting — 10 req/min — does it actually kick in, and does it recover
-- What the error messages say (they should not confirm whether a username exists)
+- Signed in to Authelia but no account in the app (should show the "no account" screen, nothing else)
+- No `Remote-Email` header, empty header, different case
+- Authelia session expiring mid-navigation (the page should reload into the Authelia login)
+- Can a client-supplied `Remote-Email` ever reach the app (it must not: nginx overwrites it, app binds loopback)
 
 **Log entry**
 - Logging 0 drinks
@@ -120,9 +115,7 @@ Every bug fixed is a bug that could come back. You remember. You check.
 **Security (you care about this more than most QA would)**
 - Can you access another user's data by changing an ID in a request
 - Do the CSP headers actually block what they're supposed to block
-- Does the rate limiter apply per-IP or per-session (check the implementation)
-- Are session cookies HttpOnly and Secure in production
-- What does the server return for a request with a tampered session token
+- Does the app refuse to start on a non-loopback `BIND_ADDR`, and refuse `DEV_USER_EMAIL` in production
 
 ---
 

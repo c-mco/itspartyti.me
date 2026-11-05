@@ -95,11 +95,11 @@ const api = {
     try {
       res = await fetch(path, init);
     } catch (err) {
-      if (S.auth.proxy) location.reload();  // site login expired: redirect blocked cross-origin
+      location.reload();  // Authelia session expired: nginx's redirect to the login is blocked cross-origin
       throw err;
     }
     const data = await res.json().catch(() => ({}));
-    if (res.status === 401 && S.auth.proxy && S.user) location.reload();
+    if (res.status === 401 && S.user) location.reload();
     if (!res.ok) throw new APIError(res.status, data.error || 'Request failed', data);
     return data;
   },
@@ -116,7 +116,7 @@ const api = {
    ═══════════════════════════════════════════════════════════════ */
 
 const S = {
-  auth:           { proxy: false, logoutURL: '' },  // proxy = signed in by the site login (Authelia)
+  logoutURL:      '',             // Authelia logout (from /api/me)
   user:           null,           // { email, display_name }
   logs:           [],             // array of log objects from API
   stats:          null,           // stats object from API
@@ -152,104 +152,20 @@ function showMain() {
   loadAllData();
 }
 
-/** Proxy mode: no local login, password or delete; email is fixed by the site login. */
-function applyAuthMode() {
-  const proxy = S.auth.proxy;
-  $id('acc-section-password').hidden = proxy;
-  $id('acc-section-danger').hidden   = proxy;
-  $id('acc-email').readOnly          = proxy;
-}
-
 async function checkAuth() {
   try {
     const d = await api.get('/api/me');
-    S.auth = { proxy: d.auth === 'proxy', logoutURL: d.logout_url || '' };
+    S.logoutURL = d.logout_url || '';
     S.user = { email: d.email, display_name: d.display_name || '' };
-    applyAuthMode();
     showMain();
-  } catch (err) {
-    if (err.data && err.data.auth === 'proxy') {
-      // Signed in to the site, but there's no drink-tracker account for this person.
-      $id('auth-screen').querySelector('.auth-tabs').hidden = true;
-      $id('panel-login').hidden = true;
-      $id('panel-register').hidden = true;
-      const msg = $id('auth-proxy-msg');
-      msg.textContent = "There's no drink tracker account for this login yet. Ask Cam to add you.";
-      msg.hidden = false;
-    }
-    showAuth();
+  } catch {
+    showAuth();  // signed in to Authelia, but no account here
   }
 }
 
-function initAuthForms() {
-  // Tab switching
-  $id('auth-screen').querySelectorAll('.auth-tab').forEach(btn => {
-    btn.addEventListener('click', () => {
-      $id('auth-screen').querySelectorAll('.auth-tab').forEach(t => {
-        t.classList.remove('active');
-        t.setAttribute('aria-selected', 'false');
-      });
-      btn.classList.add('active');
-      btn.setAttribute('aria-selected', 'true');
-      const tab = btn.dataset.tab;
-      $id('panel-login').hidden    = tab !== 'login';
-      $id('panel-register').hidden = tab !== 'register';
-    });
-  });
-
-  // Login
-  $id('form-login').addEventListener('submit', async e => {
-    e.preventDefault();
-    const submit = e.target.querySelector('[type=submit]');
-    const errEl  = $id('err-login');
-    errEl.textContent = '';
-    submit.disabled   = true;
-    try {
-      const email    = $id('login-user').value.trim();
-      const password = $id('login-pass').value;
-      const d = await api.post('/api/login', { email, password });
-      S.user = { email: d.email, display_name: d.display_name || '' };
-      showMain();
-    } catch (err) {
-      errEl.textContent = err.message;
-    } finally {
-      submit.disabled = false;
-    }
-  });
-
-  // Register → auto-login
-  $id('form-register').addEventListener('submit', async e => {
-    e.preventDefault();
-    const submit = e.target.querySelector('[type=submit]');
-    const errEl  = $id('err-register');
-    errEl.textContent = '';
-    submit.disabled   = true;
-    try {
-      const email        = $id('reg-email').value.trim();
-      const display_name = $id('reg-name').value.trim();
-      const password     = $id('reg-pass').value;
-      await api.post('/api/register', { email, display_name, password });
-      const d = await api.post('/api/login', { email, password });
-      S.user = { email: d.email, display_name: d.display_name || '' };
-      showMain();
-    } catch (err) {
-      errEl.textContent = err.message;
-    } finally {
-      submit.disabled = false;
-    }
-  });
-}
-
 function initLogout() {
-  $id('btn-logout').addEventListener('click', async () => {
-    if (S.auth.proxy) {
-      location.href = S.auth.logoutURL || '/';
-      return;
-    }
-    try { await api.post('/api/logout'); } catch { /* ignore */ }
-    S.user = null; S.logs = []; S.stats = null; S.map.clear();
-    $id('account-screen').hidden = true;
-    showAuth();
+  $id('btn-logout').addEventListener('click', () => {
+    location.href = S.logoutURL || '/';
   });
 }
 
@@ -306,7 +222,6 @@ function applyLogDelete(date) {
 
 let _saving = false;
 let _deleteConfirmPending = false;
-let _accountDeletePending = false;
 
 function openModal(dateStr) {
   if (isFuture(dateStr)) return;
@@ -1155,13 +1070,6 @@ function openAccountScreen() {
   $id('acc-email').value = S.user?.email || '';
   $id('acc-name').value  = S.user?.display_name || '';
   $id('err-profile').textContent   = '';
-  $id('err-password').textContent  = '';
-  $id('err-delete-account').textContent = '';
-  $id('acc-cur-pass').value = '';
-  $id('acc-new-pass').value = '';
-  // Reset delete confirm state
-  _accountDeletePending = false;
-  $id('btn-delete-account').textContent = 'delete account';
   $id('account-screen').hidden = false;
 }
 
@@ -1175,12 +1083,11 @@ function initAccountScreen() {
 
   // Save profile
   $id('btn-save-profile').addEventListener('click', async () => {
-    const email       = $id('acc-email').value.trim();
     const displayName = $id('acc-name').value.trim();
     const errEl       = $id('err-profile');
     errEl.textContent = '';
     try {
-      const d = await api.put('/api/account', { email, display_name: displayName });
+      const d = await api.put('/api/account', { display_name: displayName });
       S.user = { email: d.email, display_name: d.display_name || '' };
       $id('btn-account-toggle').textContent = _displayName() + ' ▾';
       errEl.textContent = '✓ saved';
@@ -1191,53 +1098,6 @@ function initAccountScreen() {
       errEl.textContent = err.message;
     }
   });
-
-  // Change password
-  $id('btn-change-password').addEventListener('click', async () => {
-    const curPass = $id('acc-cur-pass').value;
-    const newPass = $id('acc-new-pass').value;
-    const errEl   = $id('err-password');
-    errEl.textContent = '';
-    if (!curPass || !newPass) {
-      errEl.textContent = 'Both fields are required.';
-      return;
-    }
-    try {
-      await api.put('/api/account/password', {
-        current_password: curPass,
-        new_password:     newPass,
-      });
-      $id('acc-cur-pass').value = '';
-      $id('acc-new-pass').value = '';
-      errEl.textContent = '✓ password updated';
-      errEl.style.color = 'var(--c-sober)';
-      setTimeout(() => { errEl.textContent = ''; errEl.style.color = ''; }, 2000);
-    } catch (err) {
-      errEl.style.color = '';
-      errEl.textContent = err.message;
-    }
-  });
-
-  // Delete account — two-tap confirm
-  $id('btn-delete-account').addEventListener('click', async () => {
-    const btn   = $id('btn-delete-account');
-    const errEl = $id('err-delete-account');
-    if (!_accountDeletePending) {
-      _accountDeletePending = true;
-      btn.textContent = 'confirm — delete everything';
-      return;
-    }
-    _accountDeletePending = false;
-    btn.textContent = 'delete account';
-    try {
-      await api.del('/api/account');
-      S.user = null; S.logs = []; S.stats = null; S.map.clear();
-      closeAccountScreen();
-      showAuth();
-    } catch (err) {
-      errEl.textContent = err.message;
-    }
-  });
 }
 
 /* ═══════════════════════════════════════════════════════════════
@@ -1245,7 +1105,6 @@ function initAccountScreen() {
    ═══════════════════════════════════════════════════════════════ */
 
 function init() {
-  initAuthForms();
   initLogout();
   initViewTabs();
   initYearNav();

@@ -10,18 +10,15 @@ The Go API is staying. New UI must work with exactly these endpoints:
 
 | Endpoint                      | What it does                                                                                               |
 | ----------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `POST /api/register`          | Create account (email, password, optional display name)                                                    |
-| `POST /api/login`             | Cookie-based session                                                                                       |
-| `POST /api/logout`            | Kill session                                                                                               |
 | `GET  /api/me`                | Who am I                                                                                                   |
 | `GET  /api/logs`              | List logs (with `?from=&to=` date filter)                                                                  |
 | `POST /api/logs`              | Upsert a log for a date (drinks, note)                                                                     |
 | `DELETE /api/logs/{id}`       | Delete a log                                                                                               |
 | `POST /api/drinks/add`        | Quick "+1" for today                                                                                       |
 | `GET  /api/stats`             | Week / month / all-time totals, current + longest streak, avg drinking days, % sober days, weekly_totals[] |
-| `PATCH /api/account`          | Change email / display name                                                                                |
-| `POST  /api/account/password` | Change password                                                                                            |
-| `DELETE /api/account`         | Nuke account                                                                                               |
+| `PUT  /api/account`           | Change display name                                                                                        |
+
+(Nov 2026: register/login/logout/password/delete-account are gone; Authelia signs people in at nginx. See CLAUDE.md "Auth".)
 
 A "log" is `{ date (YYYY-MM-DD), drinks (int), note (≤500 chars) }`. **Unlogged days are treated as sober** — the backend does this on purpose. The UI should respect that and not nag.
 note from cam: This is because if I don't drink for a few days, but also don't bother to log, I don't want to open the app and be told my streak is broken. if you can think of other ideas, let me konw.
@@ -147,6 +144,8 @@ Proposal for the main screen:
 note from cam: yep, let's ditch it entirely for now, but put on the roadmap to add some of those.
 
 ### 8. Auth UX
+
+> Superseded (Nov 2026): there's no login UI any more; Authelia handles sign-in. Kept for history.
 
 Login/register works. It's fine. Two opinions though:
 

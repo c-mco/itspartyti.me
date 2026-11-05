@@ -3,7 +3,6 @@ package db
 import (
 	"os"
 	"testing"
-	"time"
 
 	"github.com/c-mco/itspartyti.me/internal/models"
 )
@@ -72,41 +71,6 @@ func TestDuplicateEmail(t *testing.T) {
 	}
 }
 
-func TestSessionLifecycle(t *testing.T) {
-	d := newTestDB(t)
-	u := &models.User{ID: "u1", Email: "alice@test.com", PasswordHash: "h"}
-	_ = d.CreateUser(u)
-
-	s := &models.Session{
-		Token:     "tok123",
-		UserID:    "u1",
-		ExpiresAt: time.Now().Add(time.Hour),
-	}
-	if err := d.CreateSession(s); err != nil {
-		t.Fatalf("create session: %v", err)
-	}
-
-	got, err := d.GetSession("tok123")
-	if err != nil {
-		t.Fatalf("get session: %v", err)
-	}
-	if got == nil || got.UserID != "u1" {
-		t.Errorf("session mismatch: %+v", got)
-	}
-
-	if err := d.DeleteSession("tok123"); err != nil {
-		t.Fatalf("delete session: %v", err)
-	}
-
-	got, err = d.GetSession("tok123")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != nil {
-		t.Error("expected nil after delete")
-	}
-}
-
 func TestUpsertLog(t *testing.T) {
 	d := newTestDB(t)
 	_ = d.CreateUser(&models.User{ID: "u1", Email: "alice@test.com", PasswordHash: "h"})
@@ -145,22 +109,6 @@ func TestDeleteLog(t *testing.T) {
 	logs, _ := d.GetLogs("u1")
 	if len(logs) != 0 {
 		t.Errorf("expected 0 logs, got %d", len(logs))
-	}
-}
-
-func TestDeleteUser(t *testing.T) {
-	d := newTestDB(t)
-	_ = d.CreateUser(&models.User{ID: "u1", Email: "alice@test.com", PasswordHash: "h"})
-	_ = d.UpsertLog(&models.Log{ID: "l1", UserID: "u1", Date: "2024-01-15", Drinks: 2})
-	_ = d.CreateSession(&models.Session{Token: "tok", UserID: "u1", ExpiresAt: time.Now().Add(time.Hour)})
-
-	if err := d.DeleteUser("u1"); err != nil {
-		t.Fatal(err)
-	}
-
-	u, _ := d.GetUserByID("u1")
-	if u != nil {
-		t.Error("expected user deleted")
 	}
 }
 
@@ -220,20 +168,6 @@ func TestUpdateUserProfile(t *testing.T) {
 	}
 	if u.DisplayName != "Alice Smith" {
 		t.Errorf("display_name: got %q want Alice Smith", u.DisplayName)
-	}
-}
-
-func TestUpdateUserPassword(t *testing.T) {
-	d := newTestDB(t)
-	_ = d.CreateUser(&models.User{ID: "u1", Email: "alice@test.com", PasswordHash: "oldhash"})
-
-	if err := d.UpdateUserPassword("u1", "newhash"); err != nil {
-		t.Fatalf("update password: %v", err)
-	}
-
-	u, _ := d.GetUserByID("u1")
-	if u.PasswordHash != "newhash" {
-		t.Errorf("password hash not updated")
 	}
 }
 
@@ -323,34 +257,5 @@ func TestCalculateStreaks(t *testing.T) {
 				t.Errorf("longest streak: got %d want %d", lng, tc.wantLng)
 			}
 		})
-	}
-}
-
-func TestCleanExpiredSessions(t *testing.T) {
-	d := newTestDB(t)
-	_ = d.CreateUser(&models.User{ID: "u1", Email: "alice@test.com", PasswordHash: "h"})
-
-	_ = d.CreateSession(&models.Session{
-		Token:     "expired",
-		UserID:    "u1",
-		ExpiresAt: time.Now().Add(-time.Hour),
-	})
-	_ = d.CreateSession(&models.Session{
-		Token:     "valid",
-		UserID:    "u1",
-		ExpiresAt: time.Now().Add(time.Hour),
-	})
-
-	if err := d.CleanExpiredSessions(); err != nil {
-		t.Fatal(err)
-	}
-
-	got, _ := d.GetSession("expired")
-	if got != nil {
-		t.Error("expired session not cleaned")
-	}
-	got, _ = d.GetSession("valid")
-	if got == nil {
-		t.Error("valid session deleted")
 	}
 }

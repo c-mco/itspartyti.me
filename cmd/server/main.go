@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"time"
@@ -23,7 +24,8 @@ var (
 
 func main() {
 	port := getenv("PORT", "8080")
-	bindAddr := getenv("BIND_ADDR", "") // e.g. 127.0.0.1 when behind a reverse proxy
+	// Loopback only: nginx (behind Authelia) is the only way in, and it asserts who you are.
+	bindAddr := getenv("BIND_ADDR", "127.0.0.1")
 	dbPath := getenv("DB_PATH", "./data/itspartyti.me.db")
 	origin := getenv("ORIGIN", "http://localhost:"+port)
 	env := getenv("ENV", "development")
@@ -40,26 +42,11 @@ func main() {
 	}
 	defer database.Close()
 
-	h := handlers.New(database, origin, isProd)
-	h.ProxyAuthHeader = getenv("AUTH_PROXY_HEADER", "") // e.g. Remote-Email from nginx + Authelia
-	h.ProxyLogoutURL = getenv("AUTH_LOGOUT_URL", "")
-	if h.ProxyAuthHeader != "" {
-		if bindAddr != "127.0.0.1" {
-			log.Fatalf("AUTH_PROXY_HEADER needs BIND_ADDR=127.0.0.1, or anyone could send the header")
-		}
-		log.Printf("auth: trusting %s from the reverse proxy; local accounts off", h.ProxyAuthHeader)
+	if ip := net.ParseIP(bindAddr); ip == nil || !ip.IsLoopback() {
+		log.Fatalf("BIND_ADDR must be a loopback address (got %q): the app trusts the sign-in header", bindAddr)
 	}
-
-	// Periodic session cleanup
-	go func() {
-		ticker := time.NewTicker(1 * time.Hour)
-		defer ticker.Stop()
-		for range ticker.C {
-			if err := database.CleanExpiredSessions(); err != nil {
-				log.Printf("clean sessions: %v", err)
-			}
-		}
-	}()
+	authHeader := getenv("AUTH_PROXY_HEADER", "Remote-Email")
+	h := handlers.New(database, origin, isProd, authHeader, getenv("AUTH_LOGOUT_URL", ""))
 
 	mux := http.NewServeMux()
 
@@ -74,15 +61,11 @@ func main() {
 	})
 
 	// API routes
-	mux.HandleFunc("/api/register", h.Register)
-	mux.HandleFunc("/api/login", h.Login)
-	mux.HandleFunc("/api/logout", h.Logout)
 	mux.HandleFunc("/api/logs", h.Logs)
 	mux.HandleFunc("/api/logs/", h.DeleteLog)
 	mux.HandleFunc("/api/stats", h.Stats)
 	mux.HandleFunc("/api/me", h.Me)
-	mux.HandleFunc("/api/account/password", h.ChangePassword)
-	mux.HandleFunc("/api/account", h.Account)
+	mux.HandleFunc("/api/account", h.UpdateProfile)
 	mux.HandleFunc("/api/drinks/add", h.AddDrink)
 
 	// Frontend static files
@@ -94,6 +77,19 @@ func main() {
 	mux.Handle("/", cacheHeaders(fileServer))
 
 	handler := h.CORS(h.SecurityHeaders(mux))
+
+	// Local development without nginx/Authelia: act as this user. Never in production.
+	if dev := getenv("DEV_USER_EMAIL", ""); dev != "" {
+		if isProd {
+			log.Fatalf("DEV_USER_EMAIL is not allowed with ENV=production")
+		}
+		inner := handler
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r.Header.Set(authHeader, dev)
+			inner.ServeHTTP(w, r)
+		})
+		log.Printf("dev: signed in as %s", dev)
+	}
 
 	addr := bindAddr + ":" + port
 	log.Printf("starting server on %s (env=%s, version=%s)", addr, env, version)

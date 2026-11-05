@@ -29,9 +29,10 @@ go build -o bin/server ./cmd/server
 | `DB_PATH` | `./data/itspartyti.me.db` | SQLite database path |
 | `ORIGIN` | `http://localhost:$PORT` | Allowed CORS origin |
 | `ENV` | `development` | Set to `production` for HSTS + strict cookies |
-| `BIND_ADDR` | (all) | Listen address; `127.0.0.1` behind a reverse proxy |
-| `AUTH_PROXY_HEADER` | (off) | e.g. `Remote-Email`: proxy-asserted user (see Auth) |
-| `AUTH_LOGOUT_URL` | (none) | Logout target in proxy mode |
+| `BIND_ADDR` | `127.0.0.1` | Must be loopback (see Auth) |
+| `AUTH_PROXY_HEADER` | `Remote-Email` | Proxy-asserted user (see Auth) |
+| `AUTH_LOGOUT_URL` | (none) | Logout button target (Authelia) |
+| `DEV_USER_EMAIL` | (none) | Dev only: act as this user without a proxy (`make run`) |
 
 ## Architecture
 
@@ -50,21 +51,19 @@ HTTP request
 
 ### Package layout
 
-- `cmd/server/main.go` — entry point, route registration, session cleanup goroutine
+- `cmd/server/main.go` — entry point, route registration, loopback check, dev user
 - `internal/models/` — plain data structs (User, Log, Session, Stats, WeeklyTotal)
 - `internal/db/db.go` — all DB logic: schema migration, CRUD, streak and stats calculation
-- `internal/handlers/handlers.go` — all HTTP handlers, CORS/security middleware, rate limiter
+- `internal/handlers/handlers.go` — all HTTP handlers, CORS/security middleware, header sign-in
 - `cmd/server/frontend/` — index.html, style.css, app.js (served as embedded static files)
 
 ### Database schema
 
-Three tables: `users`, `logs`, `sessions`. The `username` column in `users` stores the email (legacy naming — do not rename). `display_name` was added via a safe additive migration and may be empty. Migrations run at startup; new columns should follow the `d.conn.Exec(ALTER TABLE ... ADD COLUMN ...)` pattern (errors silently ignored if column already exists).
+Tables: `users`, `logs` (and the unused `sessions`). The `username` column in `users` stores the email (legacy naming — do not rename). `display_name` was added via a safe additive migration and may be empty. Migrations run at startup; new columns should follow the `d.conn.Exec(ALTER TABLE ... ADD COLUMN ...)` pattern (errors silently ignored if column already exists).
 
 ### Auth
 
-Cookie-based sessions (`session` cookie, HttpOnly, 30-day expiry). `requireAuth` validates the cookie and returns the session; handlers abort with 401 if nil. Rate limiting (10 req/min per IP) is applied to `/api/register` and `/api/login`.
-
-**Production uses proxy mode** (`AUTH_PROXY_HEADER=Remote-Email`): nginx + Authelia sign people in and send their email; `sessionFromRequest` maps it to the existing user and ignores the cookie. Register/login/password/delete-account return 404, the email can't be changed (it's the link to the Authelia account), and `/api/me` reports `"auth": "proxy"` so the frontend hides those screens. New users need a row in `users` whose `username` is their Authelia email. Tests: `internal/handlers/proxy_auth_test.go`.
+There are no logins in the app. nginx sends every request through Authelia (two-factor) and sets `Remote-Email` to the signed-in person's email; `requireAuth` maps it (case-insensitively) to the `users` row whose `username` is that email, and handlers abort with 401 if there's none. That's only safe because the server listens on loopback (`main` refuses anything else) and nginx always overwrites the header. The email can't be changed in the app (it's the link to the Authelia account); only the display name can. Adding a person = an Authelia user + a `users` row with their email. The `sessions` table and `password_hash` column are unused but kept so an older binary still runs on the DB. Tests: `internal/handlers/auth_test.go`; test helpers pass the email via `doRequest(..., as)`.
 
 ### Streak logic
 

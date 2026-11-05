@@ -67,6 +67,8 @@ func (d *DB) migrate() error {
 			UNIQUE(user_id, date)
 		);
 
+		-- sessions (and users.password_hash) are unused since sign-in moved to Authelia (Nov 2026);
+		-- kept so an older binary can still run on this DB after a rollback.
 		CREATE TABLE IF NOT EXISTS sessions (
 			token TEXT PRIMARY KEY,
 			user_id TEXT NOT NULL REFERENCES users(id),
@@ -131,65 +133,7 @@ func (d *DB) UpdateUserProfile(userID, email, displayName string) error {
 	return err
 }
 
-// UpdateUserPassword replaces the password hash for the given user.
-func (d *DB) UpdateUserPassword(userID, hash string) error {
-	_, err := d.conn.Exec(
-		`UPDATE users SET password_hash = ? WHERE id = ?`,
-		hash, userID,
-	)
-	return err
-}
-
-func (d *DB) DeleteUser(userID string) error {
-	tx, err := d.conn.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
-	if _, err := tx.Exec(`DELETE FROM sessions WHERE user_id = ?`, userID); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`DELETE FROM logs WHERE user_id = ?`, userID); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`DELETE FROM users WHERE id = ?`, userID); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
 // Session operations
-
-func (d *DB) CreateSession(s *models.Session) error {
-	_, err := d.conn.Exec(
-		`INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)`,
-		s.Token, s.UserID, s.ExpiresAt,
-	)
-	return err
-}
-
-func (d *DB) GetSession(token string) (*models.Session, error) {
-	s := &models.Session{}
-	err := d.conn.QueryRow(
-		`SELECT token, user_id, expires_at, created_at FROM sessions WHERE token = ?`,
-		token,
-	).Scan(&s.Token, &s.UserID, &s.ExpiresAt, &s.CreatedAt)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
-	return s, err
-}
-
-func (d *DB) DeleteSession(token string) error {
-	_, err := d.conn.Exec(`DELETE FROM sessions WHERE token = ?`, token)
-	return err
-}
-
-func (d *DB) CleanExpiredSessions() error {
-	_, err := d.conn.Exec(`DELETE FROM sessions WHERE expires_at < ?`, time.Now())
-	return err
-}
 
 // Log operations
 

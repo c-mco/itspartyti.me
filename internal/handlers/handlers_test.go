@@ -8,7 +8,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/c-mco/itspartyti.me/internal/db"
 	"github.com/c-mco/itspartyti.me/internal/models"
@@ -29,7 +28,7 @@ func newTestHandler(t *testing.T) (*Handler, *db.DB) {
 	}
 	t.Cleanup(func() { d.Close() })
 
-	h := New(d, "http://localhost:8080", false)
+	h := New(d, "http://localhost:8080", false, testAuthHeader, "")
 	return h, d
 }
 
@@ -42,7 +41,11 @@ func jsonBody(t *testing.T, v any) *bytes.Reader {
 	return bytes.NewReader(b)
 }
 
-func doRequest(t *testing.T, h http.HandlerFunc, method, path string, body *bytes.Reader, cookies ...*http.Cookie) *httptest.ResponseRecorder {
+const testAuthHeader = "Remote-Email"
+
+// doRequest calls a handler. as, if given, is the signed-in user's email, sent the way nginx
+// does after Authelia (the AuthHeader).
+func doRequest(t *testing.T, h http.HandlerFunc, method, path string, body *bytes.Reader, as ...string) *httptest.ResponseRecorder {
 	t.Helper()
 	var req *http.Request
 	var err error
@@ -56,8 +59,8 @@ func doRequest(t *testing.T, h http.HandlerFunc, method, path string, body *byte
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.RemoteAddr = "127.0.0.1:1234"
-	for _, c := range cookies {
-		req.AddCookie(c)
+	for _, email := range as {
+		req.Header.Set(testAuthHeader, email)
 	}
 	rr := httptest.NewRecorder()
 	h(rr, req)
@@ -71,170 +74,27 @@ func parseJSON(t *testing.T, rr *httptest.ResponseRecorder, v any) {
 	}
 }
 
-// registerUser registers a user via the API using the email field.
-func registerUser(t *testing.T, h *Handler, email, password string) {
+// registerUser creates an account (accounts are added straight to the DB now; the password is unused).
+func registerUser(t *testing.T, h *Handler, email, _ string) {
 	t.Helper()
-	rr := doRequest(t, h.Register, http.MethodPost, "/api/register",
-		jsonBody(t, map[string]string{"email": email, "password": password}))
-	if rr.Code != http.StatusCreated {
-		t.Fatalf("register failed: %s", rr.Body.String())
+	id, err := generateID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.DB.CreateUser(&models.User{ID: id, Email: email}); err != nil {
+		t.Fatalf("create user: %v", err)
 	}
 }
 
-// loginUser logs in via the API and returns the session cookie.
-func loginUser(t *testing.T, h *Handler, email, password string) *http.Cookie {
+// loginUser returns what identifies the user on a request: their email, for doRequest's as.
+func loginUser(t *testing.T, h *Handler, email, _ string) string {
 	t.Helper()
-	rr := doRequest(t, h.Login, http.MethodPost, "/api/login",
-		jsonBody(t, map[string]string{"email": email, "password": password}))
-	if rr.Code != http.StatusOK {
-		t.Fatalf("login failed: %s", rr.Body.String())
-	}
-	for _, c := range rr.Result().Cookies() {
-		if c.Name == sessionCookieName {
-			return c
-		}
-	}
-	t.Fatal("no session cookie in response")
-	return nil
+	return email
 }
 
 // ===== Register =====
 
-func TestRegister_HappyPath(t *testing.T) {
-	h, _ := newTestHandler(t)
-	rr := doRequest(t, h.Register, http.MethodPost, "/api/register",
-		jsonBody(t, map[string]string{"email": "alice@test.com", "password": "password123"}))
-
-	if rr.Code != http.StatusCreated {
-		t.Errorf("status: got %d want %d (body: %s)", rr.Code, http.StatusCreated, rr.Body.String())
-	}
-}
-
-func TestRegister_WithDisplayName(t *testing.T) {
-	h, _ := newTestHandler(t)
-	rr := doRequest(t, h.Register, http.MethodPost, "/api/register",
-		jsonBody(t, map[string]any{"email": "alice@test.com", "password": "password123", "display_name": "Alice"}))
-	if rr.Code != http.StatusCreated {
-		t.Errorf("status: got %d want %d (body: %s)", rr.Code, http.StatusCreated, rr.Body.String())
-	}
-}
-
-func TestRegister_LegacyUsernameField(t *testing.T) {
-	// Backward compat: still accept 'username' field
-	h, _ := newTestHandler(t)
-	rr := doRequest(t, h.Register, http.MethodPost, "/api/register",
-		jsonBody(t, map[string]string{"username": "alice@test.com", "password": "password123"}))
-	if rr.Code != http.StatusCreated {
-		t.Errorf("status: got %d want %d (body: %s)", rr.Code, http.StatusCreated, rr.Body.String())
-	}
-}
-
-func TestRegister_DuplicateEmail(t *testing.T) {
-	h, _ := newTestHandler(t)
-	body := map[string]string{"email": "alice@test.com", "password": "password123"}
-	doRequest(t, h.Register, http.MethodPost, "/api/register", jsonBody(t, body))
-	rr := doRequest(t, h.Register, http.MethodPost, "/api/register", jsonBody(t, body))
-	if rr.Code != http.StatusConflict {
-		t.Errorf("status: got %d want %d", rr.Code, http.StatusConflict)
-	}
-}
-
-func TestRegister_InvalidEmail(t *testing.T) {
-	h, _ := newTestHandler(t)
-	rr := doRequest(t, h.Register, http.MethodPost, "/api/register",
-		jsonBody(t, map[string]string{"email": "notanemail", "password": "password123"}))
-	if rr.Code != http.StatusBadRequest {
-		t.Errorf("status: got %d want %d", rr.Code, http.StatusBadRequest)
-	}
-}
-
-func TestRegister_ShortPassword(t *testing.T) {
-	h, _ := newTestHandler(t)
-	rr := doRequest(t, h.Register, http.MethodPost, "/api/register",
-		jsonBody(t, map[string]string{"email": "alice@test.com", "password": "short"}))
-	if rr.Code != http.StatusBadRequest {
-		t.Errorf("status: got %d want %d", rr.Code, http.StatusBadRequest)
-	}
-}
-
-func TestRegister_MissingEmail(t *testing.T) {
-	h, _ := newTestHandler(t)
-	rr := doRequest(t, h.Register, http.MethodPost, "/api/register",
-		jsonBody(t, map[string]string{"password": "password123"}))
-	if rr.Code != http.StatusBadRequest {
-		t.Errorf("status: got %d want %d", rr.Code, http.StatusBadRequest)
-	}
-}
-
-func TestRegister_WrongMethod(t *testing.T) {
-	h, _ := newTestHandler(t)
-	rr := doRequest(t, h.Register, http.MethodGet, "/api/register", nil)
-	if rr.Code != http.StatusMethodNotAllowed {
-		t.Errorf("status: got %d want %d", rr.Code, http.StatusMethodNotAllowed)
-	}
-}
-
 // ===== Login =====
-
-func TestLogin_HappyPath(t *testing.T) {
-	h, _ := newTestHandler(t)
-	registerUser(t, h, "alice@test.com", "password123")
-
-	rr := doRequest(t, h.Login, http.MethodPost, "/api/login",
-		jsonBody(t, map[string]string{"email": "alice@test.com", "password": "password123"}))
-
-	if rr.Code != http.StatusOK {
-		t.Errorf("status: got %d want %d (body: %s)", rr.Code, http.StatusOK, rr.Body.String())
-	}
-	var data map[string]string
-	parseJSON(t, rr, &data)
-	if data["email"] != "alice@test.com" {
-		t.Errorf("email: got %q want %q", data["email"], "alice@test.com")
-	}
-
-	var found bool
-	for _, c := range rr.Result().Cookies() {
-		if c.Name == sessionCookieName {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Error("session cookie not set")
-	}
-}
-
-func TestLogin_LegacyUsernameField(t *testing.T) {
-	// Backward compat: login with 'username' field
-	h, _ := newTestHandler(t)
-	registerUser(t, h, "alice@test.com", "password123")
-
-	rr := doRequest(t, h.Login, http.MethodPost, "/api/login",
-		jsonBody(t, map[string]string{"username": "alice@test.com", "password": "password123"}))
-	if rr.Code != http.StatusOK {
-		t.Errorf("status: got %d want %d (body: %s)", rr.Code, http.StatusOK, rr.Body.String())
-	}
-}
-
-func TestLogin_WrongPassword(t *testing.T) {
-	h, _ := newTestHandler(t)
-	registerUser(t, h, "alice@test.com", "password123")
-
-	rr := doRequest(t, h.Login, http.MethodPost, "/api/login",
-		jsonBody(t, map[string]string{"email": "alice@test.com", "password": "wrongpassword"}))
-	if rr.Code != http.StatusUnauthorized {
-		t.Errorf("status: got %d want %d", rr.Code, http.StatusUnauthorized)
-	}
-}
-
-func TestLogin_UnknownUser(t *testing.T) {
-	h, _ := newTestHandler(t)
-	rr := doRequest(t, h.Login, http.MethodPost, "/api/login",
-		jsonBody(t, map[string]string{"email": "nobody@test.com", "password": "password123"}))
-	if rr.Code != http.StatusUnauthorized {
-		t.Errorf("status: got %d want %d", rr.Code, http.StatusUnauthorized)
-	}
-}
 
 // ===== Auth requirement =====
 
@@ -254,43 +114,23 @@ func TestStats_RequiresAuth(t *testing.T) {
 	}
 }
 
-func TestExpiredSession(t *testing.T) {
-	h, d := newTestHandler(t)
-	registerUser(t, h, "alice@test.com", "password123")
-	cookie := loginUser(t, h, "alice@test.com", "password123")
-
-	// Manually expire the session
-	_ = d.DeleteSession(cookie.Value)
-	user, _ := d.GetUserByEmail("alice@test.com")
-	_ = d.CreateSession(&models.Session{
-		Token:     cookie.Value,
-		UserID:    user.ID,
-		ExpiresAt: time.Now().Add(-time.Hour), // expired
-	})
-
-	rr := doRequest(t, h.Logs, http.MethodGet, "/api/logs", nil, cookie)
-	if rr.Code != http.StatusUnauthorized {
-		t.Errorf("status: got %d want %d", rr.Code, http.StatusUnauthorized)
-	}
-}
-
 // ===== Logs =====
 
 func TestCreateAndGetLogs(t *testing.T) {
 	h, _ := newTestHandler(t)
 	registerUser(t, h, "alice@test.com", "password123")
-	cookie := loginUser(t, h, "alice@test.com", "password123")
+	user := loginUser(t, h, "alice@test.com", "password123")
 
 	// Create log
 	rr := doRequest(t, h.Logs, http.MethodPost, "/api/logs",
 		jsonBody(t, map[string]any{"date": "2024-01-15", "drinks": 3, "note": "wine"}),
-		cookie)
+		user)
 	if rr.Code != http.StatusOK {
 		t.Errorf("create log status: got %d want %d (body: %s)", rr.Code, http.StatusOK, rr.Body.String())
 	}
 
 	// Get logs
-	rr = doRequest(t, h.Logs, http.MethodGet, "/api/logs", nil, cookie)
+	rr = doRequest(t, h.Logs, http.MethodGet, "/api/logs", nil, user)
 	if rr.Code != http.StatusOK {
 		t.Errorf("get logs status: got %d want %d", rr.Code, http.StatusOK)
 	}
@@ -305,11 +145,11 @@ func TestCreateAndGetLogs(t *testing.T) {
 func TestCreateLog_InvalidDate(t *testing.T) {
 	h, _ := newTestHandler(t)
 	registerUser(t, h, "alice@test.com", "password123")
-	cookie := loginUser(t, h, "alice@test.com", "password123")
+	user := loginUser(t, h, "alice@test.com", "password123")
 
 	rr := doRequest(t, h.Logs, http.MethodPost, "/api/logs",
 		jsonBody(t, map[string]any{"date": "not-a-date", "drinks": 1}),
-		cookie)
+		user)
 	if rr.Code != http.StatusBadRequest {
 		t.Errorf("status: got %d want %d", rr.Code, http.StatusBadRequest)
 	}
@@ -318,11 +158,11 @@ func TestCreateLog_InvalidDate(t *testing.T) {
 func TestCreateLog_NegativeDrinks(t *testing.T) {
 	h, _ := newTestHandler(t)
 	registerUser(t, h, "alice@test.com", "password123")
-	cookie := loginUser(t, h, "alice@test.com", "password123")
+	user := loginUser(t, h, "alice@test.com", "password123")
 
 	rr := doRequest(t, h.Logs, http.MethodPost, "/api/logs",
 		jsonBody(t, map[string]any{"date": "2024-01-15", "drinks": -1}),
-		cookie)
+		user)
 	if rr.Code != http.StatusBadRequest {
 		t.Errorf("status: got %d want %d", rr.Code, http.StatusBadRequest)
 	}
@@ -331,14 +171,14 @@ func TestCreateLog_NegativeDrinks(t *testing.T) {
 func TestDeleteLog_HappyPath(t *testing.T) {
 	h, _ := newTestHandler(t)
 	registerUser(t, h, "alice@test.com", "password123")
-	cookie := loginUser(t, h, "alice@test.com", "password123")
+	user := loginUser(t, h, "alice@test.com", "password123")
 
 	doRequest(t, h.Logs, http.MethodPost, "/api/logs",
-		jsonBody(t, map[string]any{"date": "2024-01-15", "drinks": 2}), cookie)
+		jsonBody(t, map[string]any{"date": "2024-01-15", "drinks": 2}), user)
 
 	req, _ := http.NewRequest(http.MethodDelete, "/api/logs/2024-01-15", nil)
 	req.RemoteAddr = "127.0.0.1:1234"
-	req.AddCookie(cookie)
+	req.Header.Set(testAuthHeader, user)
 	rr := httptest.NewRecorder()
 	h.DeleteLog(rr, req)
 
@@ -350,11 +190,11 @@ func TestDeleteLog_HappyPath(t *testing.T) {
 func TestDeleteLog_InvalidDate(t *testing.T) {
 	h, _ := newTestHandler(t)
 	registerUser(t, h, "alice@test.com", "password123")
-	cookie := loginUser(t, h, "alice@test.com", "password123")
+	user := loginUser(t, h, "alice@test.com", "password123")
 
 	req, _ := http.NewRequest(http.MethodDelete, "/api/logs/notadate", nil)
 	req.RemoteAddr = "127.0.0.1:1234"
-	req.AddCookie(cookie)
+	req.Header.Set(testAuthHeader, user)
 	rr := httptest.NewRecorder()
 	h.DeleteLog(rr, req)
 
@@ -368,9 +208,9 @@ func TestDeleteLog_InvalidDate(t *testing.T) {
 func TestStats_HappyPath(t *testing.T) {
 	h, _ := newTestHandler(t)
 	registerUser(t, h, "alice@test.com", "password123")
-	cookie := loginUser(t, h, "alice@test.com", "password123")
+	user := loginUser(t, h, "alice@test.com", "password123")
 
-	rr := doRequest(t, h.Stats, http.MethodGet, "/api/stats", nil, cookie)
+	rr := doRequest(t, h.Stats, http.MethodGet, "/api/stats", nil, user)
 	if rr.Code != http.StatusOK {
 		t.Errorf("status: got %d want %d", rr.Code, http.StatusOK)
 	}
@@ -386,23 +226,6 @@ func TestStats_HappyPath(t *testing.T) {
 }
 
 // ===== Logout =====
-
-func TestLogout(t *testing.T) {
-	h, _ := newTestHandler(t)
-	registerUser(t, h, "alice@test.com", "password123")
-	cookie := loginUser(t, h, "alice@test.com", "password123")
-
-	rr := doRequest(t, h.Logout, http.MethodPost, "/api/logout", nil, cookie)
-	if rr.Code != http.StatusOK {
-		t.Errorf("status: got %d want %d", rr.Code, http.StatusOK)
-	}
-
-	// Second request with same cookie should fail
-	rr = doRequest(t, h.Logs, http.MethodGet, "/api/logs", nil, cookie)
-	if rr.Code != http.StatusUnauthorized {
-		t.Errorf("after logout status: got %d want %d", rr.Code, http.StatusUnauthorized)
-	}
-}
 
 // ===== Data isolation =====
 
@@ -428,63 +251,27 @@ func TestDataIsolation(t *testing.T) {
 
 // ===== Delete account =====
 
-func TestDeleteAccount(t *testing.T) {
-	h, _ := newTestHandler(t)
-	registerUser(t, h, "alice@test.com", "password123")
-	cookie := loginUser(t, h, "alice@test.com", "password123")
-
-	req, _ := http.NewRequest(http.MethodDelete, "/api/account", nil)
-	req.RemoteAddr = "127.0.0.1:1234"
-	req.AddCookie(cookie)
-	rr := httptest.NewRecorder()
-	h.DeleteAccount(rr, req)
-
-	if rr.Code != http.StatusOK {
-		t.Errorf("status: got %d want %d", rr.Code, http.StatusOK)
-	}
-
-	// Re-login should fail
-	rr = doRequest(t, h.Login, http.MethodPost, "/api/login",
-		jsonBody(t, map[string]string{"email": "alice@test.com", "password": "password123"}))
-	if rr.Code != http.StatusUnauthorized {
-		t.Errorf("login after delete: got %d want %d", rr.Code, http.StatusUnauthorized)
-	}
-}
-
 // ===== Update profile =====
 
 func TestUpdateProfile_HappyPath(t *testing.T) {
 	h, _ := newTestHandler(t)
 	registerUser(t, h, "alice@test.com", "password123")
-	cookie := loginUser(t, h, "alice@test.com", "password123")
+	user := loginUser(t, h, "alice@test.com", "password123")
 
 	rr := doRequest(t, h.UpdateProfile, http.MethodPut, "/api/account",
 		jsonBody(t, map[string]string{"email": "alice2@test.com", "display_name": "Alice"}),
-		cookie)
+		user)
 	if rr.Code != http.StatusOK {
 		t.Errorf("status: got %d want %d (body: %s)", rr.Code, http.StatusOK, rr.Body.String())
 	}
 
 	var data map[string]string
 	parseJSON(t, rr, &data)
-	if data["email"] != "alice2@test.com" {
-		t.Errorf("email: got %q want alice2@test.com", data["email"])
+	if data["email"] != "alice@test.com" { // email is fixed by the Authelia login
+		t.Errorf("email: got %q want alice@test.com", data["email"])
 	}
 	if data["display_name"] != "Alice" {
 		t.Errorf("display_name: got %q want Alice", data["display_name"])
-	}
-}
-
-func TestUpdateProfile_InvalidEmail(t *testing.T) {
-	h, _ := newTestHandler(t)
-	registerUser(t, h, "alice@test.com", "password123")
-	cookie := loginUser(t, h, "alice@test.com", "password123")
-
-	rr := doRequest(t, h.UpdateProfile, http.MethodPut, "/api/account",
-		jsonBody(t, map[string]string{"email": "notanemail"}),
-		cookie)
-	if rr.Code != http.StatusBadRequest {
-		t.Errorf("status: got %d want %d", rr.Code, http.StatusBadRequest)
 	}
 }
 
@@ -499,76 +286,14 @@ func TestUpdateProfile_NoAuth(t *testing.T) {
 
 // ===== Change password =====
 
-func TestChangePassword_HappyPath(t *testing.T) {
-	h, _ := newTestHandler(t)
-	registerUser(t, h, "alice@test.com", "password123")
-	cookie := loginUser(t, h, "alice@test.com", "password123")
-
-	rr := doRequest(t, h.ChangePassword, http.MethodPut, "/api/account/password",
-		jsonBody(t, map[string]string{"current_password": "password123", "new_password": "newpassword456"}),
-		cookie)
-	if rr.Code != http.StatusOK {
-		t.Errorf("status: got %d want %d (body: %s)", rr.Code, http.StatusOK, rr.Body.String())
-	}
-
-	// Old password should no longer work
-	rr = doRequest(t, h.Login, http.MethodPost, "/api/login",
-		jsonBody(t, map[string]string{"email": "alice@test.com", "password": "password123"}))
-	if rr.Code != http.StatusUnauthorized {
-		t.Errorf("old password should fail: got %d", rr.Code)
-	}
-
-	// New password should work
-	rr = doRequest(t, h.Login, http.MethodPost, "/api/login",
-		jsonBody(t, map[string]string{"email": "alice@test.com", "password": "newpassword456"}))
-	if rr.Code != http.StatusOK {
-		t.Errorf("new password should succeed: got %d", rr.Code)
-	}
-}
-
-func TestChangePassword_WrongCurrentPassword(t *testing.T) {
-	h, _ := newTestHandler(t)
-	registerUser(t, h, "alice@test.com", "password123")
-	cookie := loginUser(t, h, "alice@test.com", "password123")
-
-	rr := doRequest(t, h.ChangePassword, http.MethodPut, "/api/account/password",
-		jsonBody(t, map[string]string{"current_password": "wrongpassword", "new_password": "newpassword456"}),
-		cookie)
-	if rr.Code != http.StatusUnauthorized {
-		t.Errorf("status: got %d want %d", rr.Code, http.StatusUnauthorized)
-	}
-}
-
-func TestChangePassword_ShortNewPassword(t *testing.T) {
-	h, _ := newTestHandler(t)
-	registerUser(t, h, "alice@test.com", "password123")
-	cookie := loginUser(t, h, "alice@test.com", "password123")
-
-	rr := doRequest(t, h.ChangePassword, http.MethodPut, "/api/account/password",
-		jsonBody(t, map[string]string{"current_password": "password123", "new_password": "short"}),
-		cookie)
-	if rr.Code != http.StatusBadRequest {
-		t.Errorf("status: got %d want %d", rr.Code, http.StatusBadRequest)
-	}
-}
-
-func TestChangePassword_NoAuth(t *testing.T) {
-	h, _ := newTestHandler(t)
-	rr := doRequest(t, h.ChangePassword, http.MethodPut, "/api/account/password",
-		jsonBody(t, map[string]string{"current_password": "p", "new_password": "newpassword456"}))
-	if rr.Code != http.StatusUnauthorized {
-		t.Errorf("status: got %d want %d", rr.Code, http.StatusUnauthorized)
-	}
-}
-
 // ===== Me endpoint =====
 
 func TestMe_HappyPath(t *testing.T) {
 	h, _ := newTestHandler(t)
 	registerUser(t, h, "alice@test.com", "password123")
-	cookie := loginUser(t, h, "alice@test.com", "password123")
+	user := loginUser(t, h, "alice@test.com", "password123")
 
-	rr := doRequest(t, h.Me, http.MethodGet, "/api/me", nil, cookie)
+	rr := doRequest(t, h.Me, http.MethodGet, "/api/me", nil, user)
 	if rr.Code != http.StatusOK {
 		t.Errorf("status: got %d want %d", rr.Code, http.StatusOK)
 	}
@@ -590,8 +315,8 @@ func TestMe_NoAuth(t *testing.T) {
 func TestMe_WrongMethod(t *testing.T) {
 	h, _ := newTestHandler(t)
 	registerUser(t, h, "alice@test.com", "password123")
-	cookie := loginUser(t, h, "alice@test.com", "password123")
-	rr := doRequest(t, h.Me, http.MethodPost, "/api/me", nil, cookie)
+	user := loginUser(t, h, "alice@test.com", "password123")
+	rr := doRequest(t, h.Me, http.MethodPost, "/api/me", nil, user)
 	if rr.Code != http.StatusMethodNotAllowed {
 		t.Errorf("status: got %d want %d", rr.Code, http.StatusMethodNotAllowed)
 	}
@@ -657,35 +382,11 @@ func TestCORS_Normal(t *testing.T) {
 
 // ===== Additional edge cases =====
 
-func TestLogin_WrongMethod(t *testing.T) {
-	h, _ := newTestHandler(t)
-	rr := doRequest(t, h.Login, http.MethodGet, "/api/login", nil)
-	if rr.Code != http.StatusMethodNotAllowed {
-		t.Errorf("status: got %d want %d", rr.Code, http.StatusMethodNotAllowed)
-	}
-}
-
-func TestLogout_WrongMethod(t *testing.T) {
-	h, _ := newTestHandler(t)
-	rr := doRequest(t, h.Logout, http.MethodGet, "/api/logout", nil)
-	if rr.Code != http.StatusMethodNotAllowed {
-		t.Errorf("status: got %d want %d", rr.Code, http.StatusMethodNotAllowed)
-	}
-}
-
-func TestLogout_NoAuth(t *testing.T) {
-	h, _ := newTestHandler(t)
-	rr := doRequest(t, h.Logout, http.MethodPost, "/api/logout", nil)
-	if rr.Code != http.StatusUnauthorized {
-		t.Errorf("status: got %d want %d", rr.Code, http.StatusUnauthorized)
-	}
-}
-
 func TestLogs_WrongMethod(t *testing.T) {
 	h, _ := newTestHandler(t)
 	registerUser(t, h, "alice@test.com", "password123")
-	cookie := loginUser(t, h, "alice@test.com", "password123")
-	rr := doRequest(t, h.Logs, http.MethodPut, "/api/logs", nil, cookie)
+	user := loginUser(t, h, "alice@test.com", "password123")
+	rr := doRequest(t, h.Logs, http.MethodPut, "/api/logs", nil, user)
 	if rr.Code != http.StatusMethodNotAllowed {
 		t.Errorf("status: got %d want %d", rr.Code, http.StatusMethodNotAllowed)
 	}
@@ -694,8 +395,8 @@ func TestLogs_WrongMethod(t *testing.T) {
 func TestStats_WrongMethod(t *testing.T) {
 	h, _ := newTestHandler(t)
 	registerUser(t, h, "alice@test.com", "password123")
-	cookie := loginUser(t, h, "alice@test.com", "password123")
-	rr := doRequest(t, h.Stats, http.MethodPost, "/api/stats", nil, cookie)
+	user := loginUser(t, h, "alice@test.com", "password123")
+	rr := doRequest(t, h.Stats, http.MethodPost, "/api/stats", nil, user)
 	if rr.Code != http.StatusMethodNotAllowed {
 		t.Errorf("status: got %d want %d", rr.Code, http.StatusMethodNotAllowed)
 	}
@@ -704,11 +405,11 @@ func TestStats_WrongMethod(t *testing.T) {
 func TestDeleteLog_WrongMethod(t *testing.T) {
 	h, _ := newTestHandler(t)
 	registerUser(t, h, "alice@test.com", "password123")
-	cookie := loginUser(t, h, "alice@test.com", "password123")
+	user := loginUser(t, h, "alice@test.com", "password123")
 
 	req, _ := http.NewRequest(http.MethodGet, "/api/logs/2024-01-15", nil)
 	req.RemoteAddr = "127.0.0.1:1234"
-	req.AddCookie(cookie)
+	req.Header.Set(testAuthHeader, user)
 	rr := httptest.NewRecorder()
 	h.DeleteLog(rr, req)
 	if rr.Code != http.StatusMethodNotAllowed {
@@ -727,36 +428,10 @@ func TestDeleteLog_NoAuth(t *testing.T) {
 	}
 }
 
-func TestDeleteAccount_WrongMethod(t *testing.T) {
-	h, _ := newTestHandler(t)
-	registerUser(t, h, "alice@test.com", "password123")
-	cookie := loginUser(t, h, "alice@test.com", "password123")
-
-	req, _ := http.NewRequest(http.MethodGet, "/api/account", nil)
-	req.RemoteAddr = "127.0.0.1:1234"
-	req.AddCookie(cookie)
-	rr := httptest.NewRecorder()
-	h.DeleteAccount(rr, req)
-	if rr.Code != http.StatusMethodNotAllowed {
-		t.Errorf("status: got %d want %d", rr.Code, http.StatusMethodNotAllowed)
-	}
-}
-
-func TestDeleteAccount_NoAuth(t *testing.T) {
-	h, _ := newTestHandler(t)
-	req, _ := http.NewRequest(http.MethodDelete, "/api/account", nil)
-	req.RemoteAddr = "127.0.0.1:1234"
-	rr := httptest.NewRecorder()
-	h.DeleteAccount(rr, req)
-	if rr.Code != http.StatusUnauthorized {
-		t.Errorf("status: got %d want %d", rr.Code, http.StatusUnauthorized)
-	}
-}
-
 func TestCreateLog_NoteTooLong(t *testing.T) {
 	h, _ := newTestHandler(t)
 	registerUser(t, h, "alice@test.com", "password123")
-	cookie := loginUser(t, h, "alice@test.com", "password123")
+	user := loginUser(t, h, "alice@test.com", "password123")
 
 	longNote := make([]byte, 501)
 	for i := range longNote {
@@ -764,7 +439,7 @@ func TestCreateLog_NoteTooLong(t *testing.T) {
 	}
 	rr := doRequest(t, h.Logs, http.MethodPost, "/api/logs",
 		jsonBody(t, map[string]any{"date": "2024-01-15", "drinks": 1, "note": string(longNote)}),
-		cookie)
+		user)
 	if rr.Code != http.StatusBadRequest {
 		t.Errorf("status: got %d want %d", rr.Code, http.StatusBadRequest)
 	}
@@ -773,58 +448,14 @@ func TestCreateLog_NoteTooLong(t *testing.T) {
 func TestCreateLog_TooManyDrinks(t *testing.T) {
 	h, _ := newTestHandler(t)
 	registerUser(t, h, "alice@test.com", "password123")
-	cookie := loginUser(t, h, "alice@test.com", "password123")
+	user := loginUser(t, h, "alice@test.com", "password123")
 
 	rr := doRequest(t, h.Logs, http.MethodPost, "/api/logs",
 		jsonBody(t, map[string]any{"date": "2024-01-15", "drinks": 101}),
-		cookie)
+		user)
 	if rr.Code != http.StatusBadRequest {
 		t.Errorf("status: got %d want %d", rr.Code, http.StatusBadRequest)
 	}
 }
 
-func TestClientIP_XForwardedFor(t *testing.T) {
-	req, _ := http.NewRequest(http.MethodGet, "/", nil)
-	req.Header.Set("X-Forwarded-For", "10.0.0.1, 10.0.0.2")
-	ip := clientIP(req)
-	if ip != "10.0.0.1" {
-		t.Errorf("got %q want %q", ip, "10.0.0.1")
-	}
-}
-
-func TestClientIP_RemoteAddr(t *testing.T) {
-	req, _ := http.NewRequest(http.MethodGet, "/", nil)
-	req.RemoteAddr = "192.168.1.100:54321"
-	ip := clientIP(req)
-	if ip != "192.168.1.100" {
-		t.Errorf("got %q want %q", ip, "192.168.1.100")
-	}
-}
-
 // ===== Rate limiter =====
-
-func TestRateLimiter(t *testing.T) {
-	rl := newRateLimiter()
-	ip := "192.168.1.1"
-
-	for i := 0; i < rateLimitMax; i++ {
-		if !rl.allow(ip) {
-			t.Errorf("request %d should be allowed", i+1)
-		}
-	}
-	if rl.allow(ip) {
-		t.Error("request after limit should be denied")
-	}
-}
-
-func TestRateLimiter_DifferentIPs(t *testing.T) {
-	rl := newRateLimiter()
-
-	for i := 0; i < rateLimitMax; i++ {
-		rl.allow("1.2.3.4")
-	}
-	// Different IP should still work
-	if !rl.allow("5.6.7.8") {
-		t.Error("different IP should be allowed")
-	}
-}

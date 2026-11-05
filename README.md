@@ -45,9 +45,10 @@ PORT=443 ENV=production DB_PATH=/var/data/itspartyti.me.db ./bin/server
 | `DB_PATH` | `./data/itspartyti.me.db` | Path to SQLite database file |
 | `ORIGIN` | `http://localhost:$PORT` | Allowed CORS origin (set to your domain in production) |
 | `ENV` | `development` | Set to `production` to enable HSTS and strict cookie settings |
-| `BIND_ADDR` | (all interfaces) | Listen address, e.g. `127.0.0.1` behind a reverse proxy |
-| `AUTH_PROXY_HEADER` | (off) | e.g. `Remote-Email`: trust this header from the reverse proxy (Authelia) as the signed-in user, matched to an account by email. Turns off register/login/password/delete-account. Requires `BIND_ADDR=127.0.0.1` |
-| `AUTH_LOGOUT_URL` | (none) | Where the logout button goes in proxy mode |
+| `BIND_ADDR` | `127.0.0.1` | Listen address; must be loopback (the app trusts the sign-in header) |
+| `AUTH_PROXY_HEADER` | `Remote-Email` | Header the reverse proxy (nginx + Authelia) sets to the signed-in person's email |
+| `AUTH_LOGOUT_URL` | (none) | Where the logout button goes (Authelia's logout) |
+| `DEV_USER_EMAIL` | (none) | Local dev only: act as this user without a proxy. Refused when `ENV=production`. `make run` sets it |
 
 ## Running tests
 
@@ -70,9 +71,9 @@ go test ./internal/... -cover
 
 ## Security
 
-- Passwords hashed with bcrypt (cost 12)
-- Session tokens: 32-byte cryptographically random, stored server-side, 30-day expiry
-- Rate limiting on register/login (10 req/min per IP)
+- No logins in the app: Authelia (two-factor) signs people in at nginx, which passes their email
+  in `Remote-Email`; the app maps it to an account and listens on 127.0.0.1 only, so nothing else
+  can send that header. New people get an account by adding a `users` row with their Authelia email
 - Security headers: CSP, X-Frame-Options, X-Content-Type-Options
 - All queries parameterised — no string concatenation
 - User data strictly isolated at query level

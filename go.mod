@@ -2,10 +2,7 @@ module github.com/c-mco/itspartyti.me
 
 go 1.25.5
 
-require (
-	golang.org/x/crypto v0.48.0
-	modernc.org/sqlite v1.46.1
-)
+require modernc.org/sqlite v1.46.1
 
 require (
 	github.com/dustin/go-humanize v1.0.1 // indirect
