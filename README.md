@@ -45,6 +45,9 @@ PORT=443 ENV=production DB_PATH=/var/data/itspartyti.me.db ./bin/server
 | `DB_PATH` | `./data/itspartyti.me.db` | Path to SQLite database file |
 | `ORIGIN` | `http://localhost:$PORT` | Allowed CORS origin (set to your domain in production) |
 | `ENV` | `development` | Set to `production` to enable HSTS and strict cookie settings |
+| `BIND_ADDR` | (all interfaces) | Listen address, e.g. `127.0.0.1` behind a reverse proxy |
+| `AUTH_PROXY_HEADER` | (off) | e.g. `Remote-Email`: trust this header from the reverse proxy (Authelia) as the signed-in user, matched to an account by email. Turns off register/login/password/delete-account. Requires `BIND_ADDR=127.0.0.1` |
+| `AUTH_LOGOUT_URL` | (none) | Where the logout button goes in proxy mode |
 
 ## Running tests
 

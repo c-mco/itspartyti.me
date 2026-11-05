@@ -29,6 +29,9 @@ go build -o bin/server ./cmd/server
 | `DB_PATH` | `./data/itspartyti.me.db` | SQLite database path |
 | `ORIGIN` | `http://localhost:$PORT` | Allowed CORS origin |
 | `ENV` | `development` | Set to `production` for HSTS + strict cookies |
+| `BIND_ADDR` | (all) | Listen address; `127.0.0.1` behind a reverse proxy |
+| `AUTH_PROXY_HEADER` | (off) | e.g. `Remote-Email`: proxy-asserted user (see Auth) |
+| `AUTH_LOGOUT_URL` | (none) | Logout target in proxy mode |
 
 ## Architecture
 
@@ -60,6 +63,8 @@ Three tables: `users`, `logs`, `sessions`. The `username` column in `users` stor
 ### Auth
 
 Cookie-based sessions (`session` cookie, HttpOnly, 30-day expiry). `requireAuth` validates the cookie and returns the session; handlers abort with 401 if nil. Rate limiting (10 req/min per IP) is applied to `/api/register` and `/api/login`.
+
+**Production uses proxy mode** (`AUTH_PROXY_HEADER=Remote-Email`): nginx + Authelia sign people in and send their email; `sessionFromRequest` maps it to the existing user and ignores the cookie. Register/login/password/delete-account return 404, the email can't be changed (it's the link to the Authelia account), and `/api/me` reports `"auth": "proxy"` so the frontend hides those screens. New users need a row in `users` whose `username` is their Authelia email. Tests: `internal/handlers/proxy_auth_test.go`.
 
 ### Streak logic
 
