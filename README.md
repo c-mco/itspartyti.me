@@ -50,6 +50,9 @@ retried until `main` moves again. Nothing reaches into the Mac: it only reads th
 https, so no port, SSH key or runner is needed. GitHub Actions (`.github/workflows/test.yml`) only
 runs the tests.
 
+`/health` reports the deployed commit as `version`, so `curl -s 127.0.0.1:8090/health` on stewart
+shows which commit is live.
+
 On stewart:
 
 ```bash
