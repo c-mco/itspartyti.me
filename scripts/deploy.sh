@@ -301,8 +301,13 @@ rollback_by_hand() {
   cp -p "$bk/server.prev" "$bin.new" && mv -f "$bin.new" "$bin"
   if restart_and_check; then
     printf '%s\n' "$from" > "$state/deployed"
-    # Don't let the timer redeploy the commit we just backed out of.
-    [ -n "$to" ] && printf '%s\n' "$to" > "$state/failed"
+    # Don't let the timer redeploy what we just backed out of: mark main as it is now (which may be
+    # past the rolled-back commit), so only a newer commit deploys again.
+    local skip="$to"
+    if GIT_TERMINAL_PROMPT=0 git fetch --quiet "$remote" "$branch" 2>/dev/null; then
+      skip="$(git rev-parse FETCH_HEAD)"
+    fi
+    [ -n "$skip" ] && printf '%s\n' "$skip" > "$state/failed"
     log "rolled back. The timer deploys again when main gets a newer commit (or run --force)."
     echo "The DB was left as it is. To restore it too: launchctl bootout $service, cp $bk/itspartyti.me.db $(db_path), launchctl bootstrap gui/$(id -u) $app_plist"
     return 0
