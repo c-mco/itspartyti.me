@@ -37,6 +37,40 @@ Set environment variables for production:
 PORT=443 ENV=production DB_PATH=/var/data/itspartyti.me.db ./bin/server
 ```
 
+## Deploying
+
+Production runs on stewart (Cam's Mac Mini) as the launchd service `me.itspartyti.server`
+(`127.0.0.1:8090`, behind nginx + Authelia). It deploys itself: the launchd job
+`me.itspartyti.deploy` runs `scripts/deploy.sh` every minute, and when `main` on GitHub has a new
+commit it fast-forwards `~/itspartyti.me`, backs up the DB and the running binary to
+`data/deploy/backups/` (newest 5 kept), runs `go vet` and `go test`, builds, restarts the service and
+waits for `/health` to report the new version from a new process. If that fails it puts the previous
+binary back and pushes an alert to Cam's phone (`~/stewart/scripts/alert.sh`). A failed commit isn't
+retried until `main` moves again. Nothing reaches into the Mac: it only reads this public repo over
+https, so no port, SSH key or runner is needed. GitHub Actions (`.github/workflows/test.yml`) only
+runs the tests.
+
+On stewart:
+
+```bash
+make deploy-status            # what's deployed, what main is, what's running
+make deploy                   # deploy main now (scripts/deploy.sh --force)
+scripts/deploy.sh --rollback  # back to the previous binary until main moves again
+tail -f logs/deploy.log       # the job's log
+launchctl bootout gui/$(id -u)/me.itspartyti.deploy   # pause auto-deploy
+```
+
+One-time setup (after this lands on `main`; the checkout must be a clean `main`):
+
+```bash
+cd ~/itspartyti.me
+git pull --ff-only origin main
+scripts/deploy.sh --force
+cp deploy/me.itspartyti.deploy.plist ~/Library/LaunchAgents/
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/me.itspartyti.deploy.plist
+make logs-setup               # optional: rotate logs/deploy.log too (sudo)
+```
+
 ## Environment variables
 
 | Variable | Default | Description |

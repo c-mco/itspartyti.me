@@ -29,7 +29,7 @@ That's real. That matters. Some user out there is going to open this app on a ba
 - **Backend**: Go standard library + `modernc.org/sqlite` (pure Go, no CGo). Don't add frameworks.
 - **Frontend**: Vanilla HTML/CSS/JS. **No build step. No bundler. No framework. No node_modules.** Edit `cmd/server/frontend/` directly.
 - **Charts**: Chart.js via CDN — already there, use it.
-- **Deployment**: GitHub Actions → SCP binary to Mac → launchctl restart.
+- **Deployment**: stewart (the Mac) pulls `main` every minute and deploys itself (`scripts/deploy.sh`, launchd `me.itspartyti.deploy`): test, build, launchctl restart, `/health` version check, rollback. GitHub Actions only runs tests.
 
 There are three frontend files and that's kind of the whole point:
 - `cmd/server/frontend/index.html`

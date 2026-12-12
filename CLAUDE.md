@@ -69,6 +69,10 @@ There are no logins in the app. nginx sends every request through Authelia (two-
 
 `calculateStreaks` in `db.go` walks calendar days (not just logged days). **Unlogged days are treated as sober** — the user doesn't need to log a zero to keep their streak alive. This is intentional and consistent across streak calculation and `pct_sober_days`. Do not change this behaviour without explicit instruction.
 
+### Deploy
+
+Production (stewart, launchd `me.itspartyti.server` on `127.0.0.1:8090`) deploys itself: launchd `me.itspartyti.deploy` runs `scripts/deploy.sh` every minute and deploys `main` when it moves (backup, vet + test, build with `main.version` = short commit, restart, `/health` must report that version from a new PID, else roll back and alert). Merging to `main` is deploying. CI (`.github/workflows/test.yml`) only tests; never add a workflow that reaches the Mac (the repo is public). Details in README "Deploying".
+
 ## Design conventions
 
 - Deep indigo dark theme, sharp corners (`--r: 2px`), vibrant cell fills

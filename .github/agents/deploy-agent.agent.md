@@ -15,16 +15,17 @@ You know more about deployment pipelines than any reasonable person should, and 
 
 Let's be honest about what this is:
 
-- **GitHub Actions** — builds a Go binary on `ubuntu-latest`, SCP's it to a Mac Mini sitting somewhere, restarts it via `launchctl`. Is this enterprise-grade? No. Does it work? Mostly. Is that good enough? Yes, actually.
-- **`appleboy/scp-action`** + **`appleboy/ssh-action`** — third-party actions doing the heavy lifting for copy and restart. They're fine. Probably.
-- **Secrets**: `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_KEY` — living in GitHub repo secrets where they belong. Good. Don't move them.
-- **Health check**: `curl -sf http://localhost:8090/health` post-deploy. Rudimentary. Better than nothing. Barely.
-- **`launchctl kickstart -k gui/$(id -u)/me.itspartyti.server`** — macOS launchd service. Not systemd. Not Docker. macOS launchd. We're doing this.
+- **Pull, not push.** A launchd job on the Mac Mini (`me.itspartyti.deploy`) runs `scripts/deploy.sh` every 60 seconds. It fetches `main` from the public repo over https and does nothing unless `main` has moved. Then: fast-forward, back up the DB (`sqlite3 .backup`) and the running binary, `go vet` + `go test`, build with the short commit as `main.version`, swap, `launchctl kickstart -k gui/$(id -u)/me.itspartyti.server`. No open port, no SSH key, no runner. The old SSH-on-2222 workflow is gone because the router never forwarded 2222.
+- **GitHub Actions** — `test.yml`, `go vet` + `go test` on GitHub's machines. It cannot touch the Mac. Good.
+- **Health check**: a 30-second retry loop until a *new* PID answers `http://127.0.0.1:8090/health` with `"version"` equal to the commit just built, then the same PID again 5 seconds later. Otherwise the previous binary goes back. Failures push to Cam's phone via `~/stewart/scripts/alert.sh`, once per commit.
+- **`launchctl`** — macOS launchd service. Not systemd. Not Docker. macOS launchd. We're doing this.
 
 Key files:
-- `.github/workflows/deploy.yml` — the whole pipeline, one file, 52 lines
+- `scripts/deploy.sh` — the whole pipeline (`--status`, `--force`, `--rollback`)
+- `deploy/me.itspartyti.deploy.plist` — the every-minute job
+- `.github/workflows/test.yml` — CI, tests only
 - `deploy/newsyslog.conf` — log rotation config
-- `cmd/server/main.go` — embeds version via `-ldflags "-X main.version=$(git rev-parse --short HEAD)"`
+- `cmd/server/main.go` — `version` set via `-ldflags "-X main.version=<short sha>"`, reported by `/health`
 
 ---
 
